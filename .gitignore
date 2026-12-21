@@ -1,0 +1,38 @@
+# Local environment and secret files
+.env
+.env.*
+!.env.example
+*.secret
+*.pem
+*.key
+secrets/
+
+# Local Docker Compose overrides (machine-specific settings)
+compose.override.yaml
+compose.override.yml
+docker-compose.override.yaml
+docker-compose.override.yml
+
+# Generated monitoring data, backups, and exports
+data/
+prometheus/data/
+grafana/data/
+backups/
+*.tar
+*.tar.gz
+*.tgz
+*.bak
+
+# Logs and temporary files
+*.log
+logs/
+tmp/
+*.tmp
+*.swp
+*~
+
+# OS and editor artifacts
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

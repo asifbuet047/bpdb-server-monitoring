@@ -1,0 +1,36 @@
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+  scrape_timeout: 10s
+  external_labels:
+    environment: "staging"
+    organization: "bpdb"
+
+# Alert rules are evaluated by Prometheus and visible in the Prometheus Alerts UI
+# and Grafana. Delivering notifications (email, Slack, Telegram, etc.) requires
+# adding Alertmanager or Grafana Alerting contact points (not configured yet).
+rule_files:
+  - /etc/prometheus/rules/*.yml
+
+scrape_configs:
+  - job_name: "prometheus"
+    static_configs:
+      - targets: ["127.0.0.1:9090"]
+        labels:
+          service: "prometheus"
+
+  - job_name: "node-exporter"
+    static_configs:
+      # Resolved via extra_hosts in compose.yaml to the dedicated monitoring
+      # bridge gateway IP where node-exporter listens.
+      - targets: ["node-exporter:9100"]
+        labels:
+          service: "node-exporter"
+          role: "staging-host"
+
+  - job_name: "cadvisor"
+    static_configs:
+      - targets: ["cadvisor:8080"]
+        labels:
+          service: "cadvisor"
+          role: "docker-containers"

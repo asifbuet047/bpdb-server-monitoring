@@ -1,0 +1,140 @@
+# ==============================================================================
+# BPDB Staging Server - Example Prometheus Alert Rules
+# ==============================================================================
+# NOTE:
+# - These rules are conservative starting thresholds for an 8-core / 32 GB
+#   staging server and should be tuned to match actual workload baselines.
+# - Defining rules here causes Prometheus to evaluate and display alerts under
+#   Status/Alerts, but does NOT send external notifications by itself.
+#   To deliver notifications (Email, Slack, Webhook, etc.), configure either
+#   Alertmanager or Grafana Alerting contact points (see README.md).
+# ==============================================================================
+
+groups:
+  - name: bpdb_monitoring_targets
+    interval: 30s
+    rules:
+      - alert: MonitoringTargetDown
+        expr: up == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Scrape target {{ $labels.job }} is down"
+          description: >-
+            Prometheus has been unable to scrape {{ $labels.job }}
+            (instance {{ $labels.instance }}) for more than 2 minutes.
+
+  - name: bpdb_host_resources
+    interval: 30s
+    rules:
+      - alert: HostHighCpuUtilization
+        expr: >-
+          100 - (avg by (instance) (rate(node_cpu_seconds_total{mode="idle"}[5m])) * 100) > 85
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High host CPU utilization ({{ printf \"%.1f\" $value }}%)"
+          description: >-
+            Host CPU utilization on {{ $labels.instance }} has exceeded 85%
+            for 10 consecutive minutes.
+
+      - alert: HostCriticalCpuUtilization
+        expr: >-
+          100 - (avg by (instance) (rate(node_cpu_seconds_total{mode="idle"}[5m])) * 100) > 95
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Critical host CPU utilization ({{ printf \"%.1f\" $value }}%)"
+          description: >-
+            Host CPU utilization on {{ $labels.instance }} has exceeded 95%
+            for 5 consecutive minutes.
+
+      - alert: HostLowAvailableMemory
+        expr: >-
+          (node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes) * 100 < 15
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Low available host memory ({{ printf \"%.1f\" $value }}% free)"
+          description: >-
+            Available memory on {{ $labels.instance }} has been below 15%
+            for more than 5 minutes.
+
+      - alert: HostCriticalAvailableMemory
+        expr: >-
+          (node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes) * 100 < 10
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Critically low host memory ({{ printf \"%.1f\" $value }}% free)"
+          description: >-
+            Available memory on {{ $labels.instance }} has been below 10%
+            for more than 5 minutes. Risk of OOM kills.
+
+      - alert: HostLowDiskSpace
+        expr: >-
+          (
+            node_filesystem_avail_bytes{fstype!~"tmpfs|fuse\\.lxcfs|squashfs|vfat"}
+            / node_filesystem_size_bytes{fstype!~"tmpfs|fuse\\.lxcfs|squashfs|vfat"}
+          ) * 100 < 20
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Low filesystem space on {{ $labels.mountpoint }} ({{ printf \"%.1f\" $value }}% free)"
+          description: >-
+            Filesystem {{ $labels.mountpoint }} ({{ $labels.device }}) on
+            {{ $labels.instance }} has less than 20% available space.
+
+      - alert: HostCriticalDiskSpace
+        expr: >-
+          (
+            node_filesystem_avail_bytes{fstype!~"tmpfs|fuse\\.lxcfs|squashfs|vfat"}
+            / node_filesystem_size_bytes{fstype!~"tmpfs|fuse\\.lxcfs|squashfs|vfat"}
+          ) * 100 < 10
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Critically low filesystem space on {{ $labels.mountpoint }} ({{ printf \"%.1f\" $value }}% free)"
+          description: >-
+            Filesystem {{ $labels.mountpoint }} ({{ $labels.device }}) on
+            {{ $labels.instance }} has less than 10% available space.
+
+  - name: bpdb_container_resources
+    interval: 30s
+    rules:
+      - alert: ContainerHighMemoryLimitUsage
+        expr: >-
+          (
+            container_memory_working_set_bytes{name!=""}
+            / container_spec_memory_limit_bytes{name!=""}
+          ) * 100 > 85
+          and container_spec_memory_limit_bytes{name!=""} > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Container {{ $labels.name }} memory usage high ({{ printf \"%.1f\" $value }}% of limit)"
+          description: >-
+            Container {{ $labels.name }} is using more than 85% of its
+            configured memory limit for 5 minutes.
+
+      - alert: ContainerHighUnboundedMemoryUsage
+        expr: >-
+          container_memory_working_set_bytes{name!=""} > 8589934592
+          and container_spec_memory_limit_bytes{name!=""} == 0
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Unbounded container {{ $labels.name }} exceeding 8 GiB RAM"
+          description: >-
+            Container {{ $labels.name }} has no configured memory limit and
+            working set memory has exceeded 8 GiB (25% of the 32 GB host) for
+            10 minutes.
