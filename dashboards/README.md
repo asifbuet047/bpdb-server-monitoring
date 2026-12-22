@@ -8,6 +8,7 @@ This directory contains version-controlled Grafana dashboard JSON definitions th
 | --- | --- | --- | --- |
 | [host-overview.json](host-overview.json) | BPDB Staging — Host Overview | `prometheus` (`prom/node-exporter:v1.13.1`) | CPU utilization & breakdown, logical CPU count, available/used memory, filesystem free space, disk I/O throughput, and host network traffic |
 | [container-overview.json](container-overview.json) | BPDB Staging — Container Overview | `prometheus` (`ghcr.io/google/cadvisor:v0.61.1`) | Running container count, per-container CPU cores, working-set memory, memory limit ratio, container network I/O, and container filesystem usage |
+| [postgres-overview.json](postgres-overview.json) | BPDB Staging — PostgreSQL Overview | `prometheus` (`prometheuscommunity/postgres-exporter:v0.21.1`) | PostgreSQL connectivity (`pg_up`), exporter scrape status (`up`), active & max connections, commit/rollback rates, deadlocks, and database size |
 
 ## Design & Provenance
 

@@ -41,6 +41,7 @@ CONTAINERS=(
   "bpdb-grafana"
   "bpdb-node-exporter"
   "bpdb-cadvisor"
+  "bpdb-postgres-exporter"
 )
 
 FAILED=0
@@ -85,6 +86,41 @@ check_url "Prometheus" "http://127.0.0.1:${PROMETHEUS_PORT}/-/healthy" || FAILED
 check_url "Grafana" "http://127.0.0.1:${GRAFANA_PORT}/api/health" || FAILED=$((FAILED + 1))
 check_url "Node Exporter" "http://${MONITORING_GATEWAY}:9100/metrics" || FAILED=$((FAILED + 1))
 printf '  %-20s : INTERNAL ONLY (scraped by Prometheus at http://cadvisor:8080/metrics)\n' "cAdvisor"
+printf '  %-20s : INTERNAL ONLY (scraped by Prometheus at http://postgres-exporter:9187/metrics)\n' "PostgreSQL Exporter"
+
+echo
+echo "=== PostgreSQL Scrape & Connectivity (via Prometheus) ==="
+query_prom_value() {
+  local expr="$1"
+  if ! command -v curl >/dev/null 2>&1; then
+    printf 'unavailable'
+    return 0
+  fi
+  local resp
+  resp="$(curl --silent --max-time 3 --get --data-urlencode "query=${expr}" "http://127.0.0.1:${PROMETHEUS_PORT}/api/v1/query" 2>/dev/null || true)"
+  if [[ -z "${resp}" ]]; then
+    printf 'unreachable'
+    return 0
+  fi
+  if command -v python3 >/dev/null 2>&1; then
+    python3 -c '
+import json, sys
+try:
+    data = json.load(sys.stdin)
+    res = data.get("data", {}).get("result", [])
+    print(res[0]["value"][1] if res else "no_data")
+except Exception:
+    print("parse_error")
+' <<<"${resp}"
+  else
+    printf 'unknown'
+  fi
+}
+
+PG_SCRAPE_UP="$(query_prom_value 'up{job="postgres"}')"
+PG_DB_UP="$(query_prom_value 'pg_up{job="postgres"}')"
+printf '  %-24s : %s (1=Prometheus scraping exporter, 0=scrape failed)\n' 'up{job="postgres"}' "${PG_SCRAPE_UP}"
+printf '  %-24s : %s (1=exporter connected to PostgreSQL, 0=DB unreachable)\n' 'pg_up{job="postgres"}' "${PG_DB_UP}"
 
 if (( FAILED > 0 )); then
   echo

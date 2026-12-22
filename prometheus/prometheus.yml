@@ -34,3 +34,10 @@ scrape_configs:
         labels:
           service: "cadvisor"
           role: "docker-containers"
+
+  - job_name: "postgres"
+    static_configs:
+      - targets: ["postgres-exporter:9187"]
+        labels:
+          service: "postgres-exporter"
+          role: "postgresql-database"

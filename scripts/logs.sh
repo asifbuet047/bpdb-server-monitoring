@@ -22,7 +22,7 @@ Options:
   -h, --help         Show this help message
 
 Services:
-  prometheus | grafana | node-exporter | cadvisor
+  prometheus | grafana | node-exporter | cadvisor | postgres-exporter
   (Omit service names to view logs for all monitoring services.)
 EOF
 }
@@ -45,7 +45,7 @@ while [[ $# -gt 0 ]]; do
       usage
       exit 0
       ;;
-    prometheus|grafana|node-exporter|cadvisor)
+    prometheus|grafana|node-exporter|cadvisor|postgres-exporter)
       SERVICES+=("$1")
       shift
       ;;

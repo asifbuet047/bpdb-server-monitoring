@@ -32,6 +32,7 @@ REQUIRED_FILES=(
   "grafana/provisioning/dashboards/dashboards.yml"
   "dashboards/host-overview.json"
   "dashboards/container-overview.json"
+  "dashboards/postgres-overview.json"
 )
 for rel_path in "${REQUIRED_FILES[@]}"; do
   if [[ ! -f "${REPO_ROOT}/${rel_path}" ]]; then
@@ -82,6 +83,48 @@ else
     fail "GF_SECURITY_ADMIN_PASSWORD is shorter than 16 characters. Use 'openssl rand -base64 32'."
   else
     info "GF_SECURITY_ADMIN_PASSWORD is set and meets minimum length requirements."
+  fi
+
+  PG_NETWORK="$(get_env_val "POSTGRES_DOCKER_NETWORK")"
+  PG_URI="$(get_env_val "POSTGRES_EXPORTER_URI")"
+  PG_USER="$(get_env_val "POSTGRES_EXPORTER_USER")"
+  PG_PASS="$(get_env_val "POSTGRES_EXPORTER_PASSWORD")"
+
+  if [[ -z "${PG_NETWORK}" || "${PG_NETWORK}" == CHANGE_ME* ]]; then
+    fail "POSTGRES_DOCKER_NETWORK is missing or still uses a placeholder value in .env."
+  else
+    info "POSTGRES_DOCKER_NETWORK is configured (${PG_NETWORK})."
+    if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
+      if docker network inspect "${PG_NETWORK}" >/dev/null 2>&1; then
+        info "External Docker network '${PG_NETWORK}' exists."
+      else
+        warn "External Docker network '${PG_NETWORK}' was not found on this Docker host (expected when validating offline or before DB deployment)."
+      fi
+    fi
+  fi
+
+  if [[ -z "${PG_URI}" || "${PG_URI}" == CHANGE_ME* ]]; then
+    fail "POSTGRES_EXPORTER_URI is missing or still uses a placeholder value in .env."
+  else
+    info "POSTGRES_EXPORTER_URI is configured."
+  fi
+
+  if [[ -z "${PG_USER}" || "${PG_USER}" == CHANGE_ME* ]]; then
+    fail "POSTGRES_EXPORTER_USER is missing or still uses a placeholder value in .env."
+  elif [[ "${PG_USER}" == "postgres" ]]; then
+    warn "POSTGRES_EXPORTER_USER is set to 'postgres'. Use a dedicated least-privilege monitoring role (e.g., postgres_exporter with pg_monitor) instead."
+  else
+    info "POSTGRES_EXPORTER_USER is configured."
+  fi
+
+  if [[ -z "${PG_PASS}" ]]; then
+    fail "POSTGRES_EXPORTER_PASSWORD is missing or empty in .env."
+  elif [[ "${PG_PASS}" == CHANGE_ME* || "${PG_PASS}" == "postgres" || "${PG_PASS}" == "password" || "${PG_PASS}" == "admin" ]]; then
+    fail "POSTGRES_EXPORTER_PASSWORD still uses an insecure or placeholder value."
+  elif (( ${#PG_PASS} < 16 )); then
+    fail "POSTGRES_EXPORTER_PASSWORD is shorter than 16 characters. Use 'openssl rand -base64 32'."
+  else
+    info "POSTGRES_EXPORTER_PASSWORD is set and meets minimum length requirements."
   fi
 fi
 

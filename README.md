@@ -37,13 +37,13 @@ flowchart LR
 | **Grafana** | `grafana/grafana:13.4.0` | Visualization, provisioned Prometheus datasource & dashboards, authenticated UI | `bpdb_monitoring` bridge; UI bound strictly to `127.0.0.1:3000` |
 | **Node Exporter** | `prom/node-exporter:v1.13.1` | Host CPU, RAM, filesystems, disk I/O, and physical NIC metrics | `network_mode: host` + `pid: host` (required for host `/proc/net/dev`), listening **only** on `172.30.250.1:9100` |
 | **cAdvisor** | `ghcr.io/google/cadvisor:v0.61.1` | Per-container CPU, memory, network, and filesystem metrics | `bpdb_monitoring` bridge only; **no host ports published** |
+| **PostgreSQL Exporter** | `prometheuscommunity/postgres-exporter:v0.21.1` | PostgreSQL connectivity, connections, transactions, rollbacks, deadlocks, and database size metrics | `bpdb_monitoring` + external PostgreSQL Docker network; **no host ports published** (internal port `9187` only) |
 
 ### Implemented Now vs. Optional Future Enhancements
 
-- **Implemented now:** Prometheus scraping (self, Node Exporter, cAdvisor), 7-day TSDB retention, staging alert rule definitions evaluated in Prometheus, Grafana with auto-provisioned Prometheus datasource and Host/Container dashboards, SSH-tunnel access model, operational scripts.
+- **Implemented now:** Prometheus scraping (self, Node Exporter, cAdvisor, PostgreSQL Exporter), 7-day TSDB retention, staging alert rule definitions evaluated in Prometheus, Grafana with auto-provisioned Prometheus datasource and Host/Container/PostgreSQL dashboards, SSH-tunnel access model, operational scripts.
 - **Not implemented yet (optional future enhancements):**
   - External alert notification delivery (requires **Alertmanager** or configuring **Grafana Alerting** contact points for Email/Slack/Telegram).
-  - Database-internal metrics (requires **PostgreSQL Exporter**; see [Section 16](#16-adding-postgresql-exporter-later)).
   - Application-level metrics (Laravel/PHP-FPM/Nginx exporters).
 
 ---
@@ -89,7 +89,8 @@ bpdb-server-monitoring/
 ├── dashboards/
 │   ├── README.md                             # Dashboard provenance and maintenance guide
 │   ├── host-overview.json                    # Host CPU, RAM, disk, I/O, network dashboard
-│   └── container-overview.json               # Per-container CPU, RAM, network, FS dashboard
+│   ├── container-overview.json               # Per-container CPU, RAM, network, FS dashboard
+│   └── postgres-overview.json                # PostgreSQL availability, connections, xacts, size
 └── scripts/
     ├── validate.sh                           # Pre-flight config, env, YAML, JSON validation
     ├── deploy.sh                             # Non-destructive pull & deploy of this stack only
@@ -370,23 +371,134 @@ Binding Grafana (`127.0.0.1:3000`) and Prometheus (`127.0.0.1:9090`) to localhos
 
 ---
 
-## 16. Adding PostgreSQL Exporter Later (Optional Future Enhancement)
+## 16. PostgreSQL Monitoring (PostgreSQL Exporter)
 
-PostgreSQL Exporter is **not** included in this initial deployment, but can be added later without redesigning the stack:
+### 16.1 What PostgreSQL Exporter Does
 
-1. **Create a dedicated read-only monitoring role in PostgreSQL** (never reuse the application superuser):
+`bpdb-postgres-exporter` (`prometheuscommunity/postgres-exporter:v0.21.1`) connects to the existing PostgreSQL instance over its internal Docker network and exposes PostgreSQL health and performance metrics on internal port `9187` (`/metrics`). Prometheus scrapes it every 15 seconds under the `postgres` job, and Grafana visualizes the metrics using the existing provisioned `Prometheus` datasource (`dashboards/postgres-overview.json`).
+
+- **No host ports are published** for PostgreSQL Exporter or PostgreSQL.
+- **Network isolation is preserved:** only `postgres-exporter` joins the external PostgreSQL Docker network; Prometheus, Grafana, cAdvisor, and Node Exporter remain isolated on `bpdb_monitoring`.
+
+### 16.2 Required PostgreSQL Permissions
+
+Use a dedicated, least-privilege monitoring role rather than the application or `postgres` superuser:
+
+- **`pg_monitor`** (built-in PostgreSQL 10+ predefined role): grants read-only access to `pg_stat_*` views, `pg_database_size()`, and `pg_settings` needed by the default `postgres_exporter` collectors.
+- **No superuser, `CREATEDB`, `CREATEROLE`, or application table `SELECT`/`INSERT`/`UPDATE`/`DELETE` privileges** are required for the default collectors.
+- *(Note: If you later enable custom queries or `pg_stat_statements`, grant `CONNECT` on the target database and `EXECUTE`/view access only as needed.)*
+
+### 16.3 Creating the Dedicated Monitoring User
+
+1. Generate a strong random password on the Ubuntu host:
+   ```bash
+   openssl rand -base64 32
+   ```
+2. Identify the running PostgreSQL container name (do not assume it):
+   ```bash
+   docker ps --format 'table {{.Names}}\t{{.Image}}\t{{.Status}}'
+   ```
+3. Connect to PostgreSQL inside that container and create the monitoring role (replace `<pg-container>` and `<strong-password>`):
+   ```bash
+   docker exec -it <pg-container> psql -U postgres -d postgres
+   ```
    ```sql
    CREATE USER postgres_exporter WITH PASSWORD '<strong-password>';
    GRANT pg_monitor TO postgres_exporter;
    ```
-2. **Attach PostgreSQL Exporter to both `bpdb_monitoring` and the existing PostgreSQL Docker network** (marked `external: true` in `compose.yaml`) so it can query PostgreSQL internally without exposing PostgreSQL or the exporter publicly.
-3. **Supply the DSN via `.env`** (`DATA_SOURCE_URI` / `DATA_SOURCE_USER` / `DATA_SOURCE_PASS`) using a pinned `prometheuscommunity/postgres-exporter:<version>` image.
-4. **Add a scrape job** in `prometheus/prometheus.yml`:
-   ```yaml
-   - job_name: "postgres-exporter"
-     static_configs:
-       - targets: ["postgres-exporter:9187"]
-         labels:
-           service: "postgres-exporter"
+   Verify the role is not a superuser:
+   ```sql
+   \du postgres_exporter
    ```
-5. **Provision a PostgreSQL dashboard JSON** in `dashboards/` and run `./scripts/deploy.sh`.
+
+### 16.4 Identifying the PostgreSQL Docker Network and Service Name
+
+Do not guess the Docker network or hostname. Inspect the running PostgreSQL container:
+
+```bash
+# List attached Docker network name(s)
+docker inspect -f '{{range $k,$v := .NetworkSettings.Networks}}{{$k}} {{end}}' <pg-container>
+
+# Check DNS aliases / service name on that network
+docker inspect -f '{{json .NetworkSettings.Networks}}' <pg-container>
+```
+
+Use the exact Docker network name for `POSTGRES_DOCKER_NETWORK` and the PostgreSQL container/service DNS alias (e.g., `postgres` or the container name) for `POSTGRES_EXPORTER_URI`.
+
+### 16.5 Configuring Credentials in `.env`
+
+Add or update the following variables in `.env` (never commit `.env` to Git; keep `chmod 600 .env`):
+
+```dotenv
+POSTGRES_DOCKER_NETWORK=<actual-postgres-docker-network>
+POSTGRES_EXPORTER_URI=<pg-service-or-container>:5432/postgres?sslmode=disable
+POSTGRES_EXPORTER_USER=postgres_exporter
+POSTGRES_EXPORTER_PASSWORD=<strong-password>
+```
+
+*(If your PostgreSQL server enforces TLS on the internal Docker network, use `sslmode=require` instead of `sslmode=disable`.)*
+
+### 16.6 Deploying PostgreSQL Exporter
+
+Validate and deploy non-destructively using the existing scripts:
+
+```bash
+./scripts/validate.sh
+./scripts/deploy.sh
+```
+
+### 16.7 Verifying Reachability, Scraping, and Database Connectivity
+
+1. **Check container health and Prometheus scrape/DB status:**
+   ```bash
+   ./scripts/status.sh
+   ```
+2. **Verify Prometheus is scraping the exporter (`up{job="postgres"} == 1`):**
+   ```bash
+   curl -s --get --data-urlencode 'query=up{job="postgres"}' http://127.0.0.1:9090/api/v1/query
+   ```
+3. **Verify the exporter can connect to PostgreSQL (`pg_up{job="postgres"} == 1`):**
+   ```bash
+   curl -s --get --data-urlencode 'query=pg_up{job="postgres"}' http://127.0.0.1:9090/api/v1/query
+   ```
+4. **Verify via Prometheus Targets UI** (with SSH tunnel active): open **http://localhost:9090/targets** and confirm job `postgres` (`postgres-exporter:9187`) is `UP`.
+
+#### Understanding `up` vs. `pg_up`
+
+- **`up{job="postgres"}`**: indicates whether **Prometheus successfully scraped `postgres-exporter:9187`**. If `0`, the exporter container is down, unhealthy, or unreachable on `bpdb_monitoring`.
+- **`pg_up{job="postgres"}`**: indicates whether **`postgres-exporter` successfully connected to PostgreSQL**. If `up == 1` and `pg_up == 0`, the exporter is running, but database connectivity, DNS resolution, `pg_hba.conf`, TLS (`sslmode`), or credentials failed.
+
+### 16.8 Querying PostgreSQL Metrics in Grafana
+
+Open Grafana via SSH tunnel (**http://localhost:3000**), navigate to **Dashboards -> BPDB Monitoring -> BPDB Staging - PostgreSQL Overview**, or run queries in **Explore** using the existing `Prometheus` datasource:
+
+- **Exporter scrape health:** `up{job="postgres"}`
+- **PostgreSQL connectivity:** `pg_up{job="postgres"}`
+- **Active connections per database:** `pg_stat_database_numbackends{job="postgres"}`
+- **Transaction commit rate (5m):** `rate(pg_stat_database_xact_commit{job="postgres"}[5m])`
+- **Transaction rollback rate (5m):** `rate(pg_stat_database_xact_rollback{job="postgres"}[5m])`
+- **Deadlocks:** `pg_stat_database_deadlocks{job="postgres"}`
+- **Database size (bytes):** `pg_database_size_bytes{job="postgres"}`
+
+### 16.9 Troubleshooting
+
+| Symptom | Likely Cause | Resolution |
+| --- | --- | --- |
+| `docker compose up` fails with `network ... declared as external, but could not be found` | `POSTGRES_DOCKER_NETWORK` in `.env` does not match an existing Docker network | Run `docker network ls` and `docker inspect <pg-container>` to get the exact network name and update `.env`. |
+| `up{job="postgres"} == 1` but `pg_up == 0` | Wrong hostname/port in `POSTGRES_EXPORTER_URI`, wrong password, `sslmode` mismatch, or `pg_hba.conf` rejects connection | Inspect exporter logs with `./scripts/logs.sh --tail 50 postgres-exporter` (no credentials are printed). |
+| `up{job="postgres"} == 0` | `bpdb-postgres-exporter` container stopped or crashing | Check `docker ps -a` and `./scripts/logs.sh postgres-exporter`. |
+| `pg_database_size_bytes` missing or zero for a database | Role lacks `pg_monitor` membership | Verify `GRANT pg_monitor TO postgres_exporter;` was applied. |
+
+### 16.10 Disabling or Removing PostgreSQL Exporter Safely
+
+Stopping or removing the exporter never affects PostgreSQL or application containers:
+
+```bash
+# Stop only the exporter container
+docker compose stop postgres-exporter
+
+# Or stop and remove only the exporter container
+docker compose rm -sf postgres-exporter
+```
+
+To permanently remove it from the stack, remove the `postgres-exporter` service and `postgres_network` from `compose.yaml` and the `postgres` scrape job from `prometheus/prometheus.yml`, then run `./scripts/deploy.sh`. Optionally drop the monitoring role in PostgreSQL (`DROP USER postgres_exporter;`).

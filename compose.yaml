@@ -34,6 +34,8 @@ services:
         condition: service_started
       cadvisor:
         condition: service_started
+      postgres-exporter:
+        condition: service_started
     healthcheck:
       test: ["CMD-SHELL", "wget --no-verbose --tries=1 --spider http://127.0.0.1:9090/-/healthy || exit 1"]
       interval: 30s
@@ -173,6 +175,38 @@ services:
         max-size: "10m"
         max-file: "3"
 
+  postgres-exporter:
+    image: prometheuscommunity/postgres-exporter:v0.21.1
+    container_name: bpdb-postgres-exporter
+    restart: unless-stopped
+    user: "65534:65534"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      DATA_SOURCE_URI: "${POSTGRES_EXPORTER_URI:?POSTGRES_EXPORTER_URI must be set in .env}"
+      DATA_SOURCE_USER: "${POSTGRES_EXPORTER_USER:?POSTGRES_EXPORTER_USER must be set in .env}"
+      DATA_SOURCE_PASS: "${POSTGRES_EXPORTER_PASSWORD:?POSTGRES_EXPORTER_PASSWORD must be set in .env}"
+    # Metrics are exposed internally on port 9187 only (never published to host).
+    # Attached to both the internal monitoring bridge (for Prometheus scraping)
+    # and the existing external PostgreSQL Docker network (for DB connectivity).
+    networks:
+      - monitoring
+      - postgres_network
+    healthcheck:
+      test: ["CMD-SHELL", "wget --no-verbose --tries=1 --spider http://127.0.0.1:9187/metrics || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
 volumes:
   prometheus_data:
     name: bpdb_monitoring_prometheus_data
@@ -187,3 +221,8 @@ networks:
       config:
         - subnet: ${MONITORING_SUBNET:-172.30.250.0/24}
           gateway: ${MONITORING_GATEWAY:-172.30.250.1}
+  postgres_network:
+    # Existing Docker network used by the target PostgreSQL container.
+    # Discover with: docker inspect -f '{{json .NetworkSettings.Networks}}' <postgres-container>
+    name: ${POSTGRES_DOCKER_NETWORK:?POSTGRES_DOCKER_NETWORK must be set in .env}
+    external: true

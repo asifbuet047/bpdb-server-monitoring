@@ -138,3 +138,18 @@ groups:
             Container {{ $labels.name }} has no configured memory limit and
             working set memory has exceeded 8 GiB (25% of the 32 GB host) for
             10 minutes.
+
+  - name: bpdb_postgresql
+    interval: 30s
+    rules:
+      - alert: PostgreSQLDown
+        expr: pg_up{job="postgres"} == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "PostgreSQL database is unreachable by postgres-exporter"
+          description: >-
+            PostgreSQL Exporter ({{ $labels.instance }}) has reported pg_up == 0
+            for more than 2 minutes. Verify PostgreSQL container health,
+            credentials, and Docker network connectivity.
